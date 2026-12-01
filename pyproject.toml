@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opencycletrainer"
-version = "0.19.5"
+version = "0.19.6"
 description = "OpenCycleTrainer desktop app scaffold"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -40,3 +40,6 @@ python_files = ["test_*.py"]
 
 [tool.setuptools.packages.find]
 include = ["opencycletrainer*"]
+# Only descend into real packages: build output under build/ can link outside the repo
+# (a Flatpak build folder links to /), and a namespace search would walk all of it.
+namespaces = false
