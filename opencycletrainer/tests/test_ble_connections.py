@@ -494,6 +494,7 @@ def _fake_bluez_bus(monkeypatch, managed_objects: dict) -> list[str]:
 
 
 def test_bluez_reader_returns_percentage_for_matching_address(monkeypatch):
+    pytest.importorskip("dbus_fast", reason="dbus_fast is only installed on Linux")
     from dbus_fast import Variant
 
     from opencycletrainer.devices.ble_backend import read_bluez_battery_percent
@@ -513,6 +514,7 @@ def test_bluez_reader_returns_percentage_for_matching_address(monkeypatch):
 
 
 def test_bluez_reader_returns_none_when_device_has_no_battery(monkeypatch):
+    pytest.importorskip("dbus_fast", reason="dbus_fast is only installed on Linux")
     from dbus_fast import Variant
 
     from opencycletrainer.devices.ble_backend import read_bluez_battery_percent

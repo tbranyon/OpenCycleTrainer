@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from bleak.exc import (
     BleakBluetoothNotAvailableError,
     BleakBluetoothNotAvailableReason,
@@ -106,6 +107,7 @@ def test_missing_device_name_uses_generic_noun():
 
 def test_missing_system_bus_on_linux_says_bluetooth_service_is_not_running():
     """With no D-Bus/BlueZ, bleak fails with a bare FileNotFoundError from dbus_fast."""
+    pytest.importorskip("dbus_fast", reason="dbus_fast is only installed on Linux")
     from dbus_fast.aio import MessageBus
 
     async def _connect_to_missing_bus() -> None:
