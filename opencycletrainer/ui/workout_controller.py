@@ -795,6 +795,8 @@ class WorkoutSessionController(QObject):
             self._ftms_bridge_manager.submit_action(
                 lambda bridge: bridge.apply_manual_resistance_level(level)
             )
+        elif active_mode == MODE_SIMULATION:
+            self._ftms_bridge_manager.submit_action(lambda bridge: bridge.send_next_grade_at_once())
 
         # Force an immediate update of the trainer target
         if self._last_snapshot:

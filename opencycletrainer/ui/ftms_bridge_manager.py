@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 import logging
+import threading
 
 from opencycletrainer.core.bike_physics import rolling_resistance_for_surface
 from opencycletrainer.core.control.ftms_control import (
@@ -33,7 +34,11 @@ _CONTROL_MODE_BY_NAME = {
 
 
 class FTMSBridgeManager:
-    """Owns the WorkoutEngineFTMSBridge and its single-threaded executor."""
+    """Owns the WorkoutEngineFTMSBridge and its single-threaded executor.
+
+    Snapshots do not queue up behind a slow trainer: only the newest one waiting is
+    applied, so the trainer is never worked through a backlog of stale targets.
+    """
 
     def __init__(
         self,
@@ -59,6 +64,8 @@ class FTMSBridgeManager:
         self._ftms_bridge: WorkoutEngineFTMSBridge | None = None
         self._ftms_bridge_executor: ThreadPoolExecutor | None = None
         self._resistance_ranges: dict[str, ResistanceLevelRange] = {}
+        self._snapshot_lock = threading.Lock()
+        self._waiting_snapshot_action: Callable[[WorkoutEngineFTMSBridge], None] | None = None
 
     @property
     def active(self) -> bool:
@@ -126,6 +133,8 @@ class FTMSBridgeManager:
         executor = self._ftms_bridge_executor
         self._ftms_bridge_executor = None
         self._ftms_bridge = None
+        with self._snapshot_lock:
+            self._waiting_snapshot_action = None
         self._mode_state.set_trainer_resistance_step_count(None)
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
@@ -167,8 +176,24 @@ class FTMSBridgeManager:
         Mode and targets are read now, on the caller's thread, rather than when the bridge
         thread gets to the snapshot: by then a ride that ended may have left Simulation
         mode or cleared its grade, and a queued snapshot would be applied with them.
+        A snapshot still waiting for the bridge thread is replaced by this one.
         """
-        self.submit_action(self._snapshot_action(snapshot, workout))
+        if not self.active:
+            return
+        action = self._snapshot_action(snapshot, workout)
+        with self._snapshot_lock:
+            already_scheduled = self._waiting_snapshot_action is not None
+            self._waiting_snapshot_action = action
+        if not already_scheduled:
+            self.submit_action(self._apply_waiting_snapshot)
+
+    def _apply_waiting_snapshot(self, bridge: WorkoutEngineFTMSBridge) -> None:
+        """Apply the newest snapshot submitted since the bridge thread last applied one."""
+        with self._snapshot_lock:
+            action = self._waiting_snapshot_action
+            self._waiting_snapshot_action = None
+        if action is not None:
+            action(bridge)
 
     def submit_power_sample(
         self,

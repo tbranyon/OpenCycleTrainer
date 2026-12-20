@@ -65,6 +65,9 @@ MAX_SIMULATION_GRADE_PERCENT = 25.0
 SIMULATION_GRADE_STEP_PERCENT = 0.1
 """Grade is sent to the trainer in steps of this size, so tiny changes are not re-sent."""
 
+SIMULATION_GRADE_SEND_INTERVAL_SECONDS = 1.0
+"""Least ride time between grade changes sent mid-ride, so a slow trainer is not swamped."""
+
 _FLAT_GRADE_PERCENT = 0.0
 
 _RESULT_LABELS = {
@@ -390,6 +393,7 @@ class WorkoutEngineFTMSBridge:
         self._last_sent_resistance_level: float | None = None
         self._last_sent_simulation_grade: float | None = None
         self._last_sent_rolling_resistance: float | None = None
+        self._last_simulation_send_elapsed: float | None = None
         self._simulation_unsupported: bool = False
         self._erg_jog_offset_watts: float = 0.0
         if mode is ControlMode.ERG:
@@ -430,6 +434,7 @@ class WorkoutEngineFTMSBridge:
         self._last_sent_erg_target_watts = None
         self._last_sent_resistance_level = None
         self._last_sent_simulation_grade = None
+        self._last_simulation_send_elapsed = None
 
     def set_erg_jog_offset_watts(self, offset_watts: float) -> None:
         """Apply a manual ERG jog offset and immediately send the updated target."""
@@ -485,15 +490,32 @@ class WorkoutEngineFTMSBridge:
     ) -> None:
         """Simulate *grade_percent* while riding, and a flat road in any other state.
 
-        *rolling_resistance* is the Crr of the surface being ridden.
+        *rolling_resistance* is the Crr of the surface being ridden. Once riding, a change
+        goes out only when SIMULATION_GRADE_SEND_INTERVAL_SECONDS of ride time have passed
+        since the last send; until then it is held and the latest grade is sent instead.
         """
         self._current_erg_target_base_watts = None
         riding = snapshot.state in _RIDING_STATES
+        if riding and self._last_state in _RIDING_STATES and self._within_grade_send_interval(snapshot):
+            return
         self._send_simulation_grade(
-            grade_percent if riding else _FLAT_GRADE_PERCENT, rolling_resistance
+            grade_percent if riding else _FLAT_GRADE_PERCENT,
+            rolling_resistance,
+            sent_at_elapsed=snapshot.elapsed_seconds,
         )
         self._last_state = snapshot.state
         self._last_interval_index = snapshot.current_interval_index
+
+    def send_next_grade_at_once(self) -> None:
+        """Let the next grade change go out without waiting out the send interval, e.g. after a jog."""
+        self._last_simulation_send_elapsed = None
+
+    def _within_grade_send_interval(self, snapshot: WorkoutEngineSnapshot) -> bool:
+        """True while too little ride time has passed since the last grade send to send another."""
+        if self._last_simulation_send_elapsed is None:
+            return False
+        since_last_send = snapshot.elapsed_seconds - self._last_simulation_send_elapsed
+        return 0.0 <= since_last_send < SIMULATION_GRADE_SEND_INTERVAL_SECONDS
 
     def on_engine_snapshot(
         self,
@@ -744,13 +766,20 @@ class WorkoutEngineFTMSBridge:
         self._last_sent_erg_target_watts = None
         self._last_sent_simulation_grade = None
 
-    def _send_simulation_grade(self, grade_percent: float, rolling_resistance: float) -> None:
+    def _send_simulation_grade(
+        self,
+        grade_percent: float,
+        rolling_resistance: float,
+        *,
+        sent_at_elapsed: float | None = None,
+    ) -> None:
         """Send a grade and surface, unless they are the ones last attempted.
 
         The grade is limited to the simulation range. A send that failed is still
         remembered, so it is retried only when the grade or surface changes rather than on
         every tick. A trainer that answers that it has no simulation support is not asked
-        again until the mode is reselected.
+        again until the mode is reselected. *sent_at_elapsed* is the ride time of a send,
+        from which the send interval is measured.
         """
         if self._simulation_unsupported:
             return
@@ -765,6 +794,7 @@ class WorkoutEngineFTMSBridge:
             return
         grade = steps * SIMULATION_GRADE_STEP_PERCENT
         self._last_sent_simulation_grade = grade
+        self._last_simulation_send_elapsed = sent_at_elapsed
         self._last_sent_rolling_resistance = rolling_resistance
         self._last_sent_erg_target_watts = None
         self._last_sent_resistance_level = None

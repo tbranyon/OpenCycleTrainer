@@ -119,6 +119,11 @@ def _make_manager(
     return manager, screen, mode_state, transport
 
 
+def _wait_for_bridge(manager: FTMSBridgeManager) -> None:
+    """Block until the bridge thread has run everything submitted to it so far."""
+    manager._ftms_bridge_executor.submit(lambda: None).result(timeout=2.0)
+
+
 def _configured_manager(**kwargs) -> tuple[FTMSBridgeManager, _FakeScreen, _FakeModeState, _FakeTransport]:
     manager, screen, mode_state, transport = _make_manager(**kwargs)
     manager.configure("bleak", "trainer-1")
@@ -402,6 +407,7 @@ def _erg_targets_sent_reaching_lead_time_window(manager: FTMSBridgeManager, tran
     for elapsed in (0, 7):
         engine.tick(elapsed)
         manager.submit_snapshot(engine.snapshot(), workout)
+        _wait_for_bridge(manager)
     manager._ftms_bridge_executor.shutdown(wait=True)
     return [
         int.from_bytes(w[1:3], "little", signed=True)
@@ -561,13 +567,17 @@ def test_simulation_mode_sends_the_grade_while_riding():
 
 
 def test_simulation_mode_follows_grade_changes():
+    from opencycletrainer.core.control.ftms_control import SIMULATION_GRADE_SEND_INTERVAL_SECONDS
+
     manager, _, mode_state, transport = _configured_manager(mode="Simulation", grade_percent=2.0)
-    _, snapshot, workout = _running_snapshot_and_workout()
+    engine, snapshot, workout = _running_snapshot_and_workout()
 
     manager.submit_snapshot(snapshot, workout)
+    _wait_for_bridge(manager)
     mode_state.grade_percent = -3.0
-    manager.submit_snapshot(snapshot, workout)
-    manager.submit_snapshot(snapshot, workout)
+    later = engine.tick(SIMULATION_GRADE_SEND_INTERVAL_SECONDS)
+    manager.submit_snapshot(later, workout)
+    manager.submit_snapshot(later, workout)
     manager._ftms_bridge_executor.shutdown(wait=True)
 
     assert _simulation_grades(transport)[-2:] == [2.0, -3.0]
@@ -595,11 +605,46 @@ def test_queued_snapshot_applies_the_mode_and_grade_from_when_it_was_submitted()
     assert not [w for w in transport.writes if w[0] in (0x04, 0x05)]
 
 
+def test_snapshots_waiting_behind_a_busy_trainer_apply_only_the_latest():
+    """A slow trainer must not be fed a backlog of stale grades, only the newest one waiting."""
+    manager, _, mode_state, transport = _configured_manager(mode="Simulation")
+    engine, _, workout = _running_snapshot_and_workout()
+    _wait_for_bridge(manager)
+    sent_before = len(_simulation_grades(transport))
+    release = threading.Event()
+    manager.submit_action(lambda bridge: release.wait())
+
+    for elapsed, grade in ((1.0, -6.0), (2.0, -2.0), (3.0, 3.0), (4.0, 8.0)):
+        mode_state.grade_percent = grade
+        manager.submit_snapshot(engine.tick(elapsed), workout)
+    release.set()
+    manager._ftms_bridge_executor.shutdown(wait=True)
+
+    assert _simulation_grades(transport)[sent_before:] == [8.0]
+
+
+def test_a_snapshot_waiting_when_the_trainer_is_reconfigured_does_not_stall_the_new_bridge():
+    manager, _, mode_state, transport = _configured_manager(mode="Simulation", grade_percent=2.0)
+    engine, snapshot, workout = _running_snapshot_and_workout()
+    release = threading.Event()
+    manager.submit_action(lambda bridge: release.wait())
+    manager.submit_snapshot(snapshot, workout)
+
+    manager.configure("bleak", "trainer-1")
+    release.set()
+    mode_state.grade_percent = 5.0
+    manager.submit_snapshot(engine.tick(1.0), workout)
+    manager._ftms_bridge_executor.shutdown(wait=True)
+
+    assert _simulation_grades(transport)[-1] == 5.0
+
+
 def test_simulation_mode_flattens_the_road_when_paused():
     manager, _, _, transport = _configured_manager(mode="Simulation", grade_percent=6.0)
     engine, snapshot, workout = _running_snapshot_and_workout()
 
     manager.submit_snapshot(snapshot, workout)
+    _wait_for_bridge(manager)
     manager.submit_snapshot(engine.pause(), workout)
     manager._ftms_bridge_executor.shutdown(wait=True)
 

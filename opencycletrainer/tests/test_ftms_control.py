@@ -13,6 +13,7 @@ from opencycletrainer.core.control.ftms_control import (
     FTMSControlAckTimeoutError,
     FTMSControlError,
     MAX_SIMULATION_GRADE_PERCENT,
+    SIMULATION_GRADE_SEND_INTERVAL_SECONDS,
     WorkoutEngineFTMSBridge,
     _normalize_resistance,
 )
@@ -897,22 +898,54 @@ def test_bridge_does_not_resend_an_unchanged_grade():
 def test_bridge_sends_grade_changes_at_tenth_of_a_percent_resolution():
     control = _StubControl()
     bridge = WorkoutEngineFTMSBridge(control, mode=ControlMode.SIMULATION)
-    _, snapshot = _riding_snapshot()
+    engine, snapshot = _riding_snapshot()
+    interval = SIMULATION_GRADE_SEND_INTERVAL_SECONDS
 
     bridge.apply_simulation_grade(snapshot, 4.5)
-    bridge.apply_simulation_grade(snapshot, 4.68)
-    bridge.apply_simulation_grade(snapshot, -2.04)
+    bridge.apply_simulation_grade(engine.tick(interval), 4.68)
+    bridge.apply_simulation_grade(engine.tick(2 * interval), -2.04)
 
     assert control.simulation_grades == pytest.approx([4.5, 4.7, -2.0])
+
+
+def test_bridge_sends_mid_ride_grade_changes_at_most_once_per_interval():
+    """Changes within the send interval are held, then the latest grade goes out."""
+    control = _StubControl()
+    bridge = WorkoutEngineFTMSBridge(control, mode=ControlMode.SIMULATION)
+    engine, snapshot = _riding_snapshot()
+    interval = SIMULATION_GRADE_SEND_INTERVAL_SECONDS
+    bridge.apply_simulation_grade(snapshot, 2.0)
+
+    bridge.apply_simulation_grade(engine.tick(0.25 * interval), 3.0)
+    bridge.apply_simulation_grade(engine.tick(0.5 * interval), 4.0)
+    bridge.apply_simulation_grade(engine.tick(0.99 * interval), 4.5)
+
+    assert control.simulation_grades == [2.0]
+
+    bridge.apply_simulation_grade(engine.tick(interval), 4.5)
+
+    assert control.simulation_grades == [2.0, 4.5]
+
+
+def test_bridge_can_be_told_to_send_the_next_grade_at_once():
+    control = _StubControl()
+    bridge = WorkoutEngineFTMSBridge(control, mode=ControlMode.SIMULATION)
+    engine, snapshot = _riding_snapshot()
+    bridge.apply_simulation_grade(snapshot, 2.0)
+
+    bridge.send_next_grade_at_once()
+    bridge.apply_simulation_grade(engine.tick(0.25 * SIMULATION_GRADE_SEND_INTERVAL_SECONDS), 3.0)
+
+    assert control.simulation_grades == [2.0, 3.0]
 
 
 def test_bridge_limits_grade_to_the_supported_simulation_range():
     control = _StubControl()
     bridge = WorkoutEngineFTMSBridge(control, mode=ControlMode.SIMULATION)
-    _, snapshot = _riding_snapshot()
+    engine, snapshot = _riding_snapshot()
 
     bridge.apply_simulation_grade(snapshot, 60.0)
-    bridge.apply_simulation_grade(snapshot, -60.0)
+    bridge.apply_simulation_grade(engine.tick(SIMULATION_GRADE_SEND_INTERVAL_SECONDS), -60.0)
 
     assert control.simulation_grades == [MAX_SIMULATION_GRADE_PERCENT, -MAX_SIMULATION_GRADE_PERCENT]
 
@@ -964,14 +997,14 @@ def test_bridge_reports_simulation_failure_once_per_grade():
     bridge = WorkoutEngineFTMSBridge(
         control, mode=ControlMode.SIMULATION, alert_callback=alerts.append
     )
-    _, snapshot = _riding_snapshot()
+    engine, snapshot = _riding_snapshot()
 
     bridge.apply_simulation_grade(snapshot, 5.0)
     bridge.apply_simulation_grade(snapshot, 5.0)
 
     assert alerts == ["Error communicating with trainer"]
 
-    bridge.apply_simulation_grade(snapshot, 6.0)
+    bridge.apply_simulation_grade(engine.tick(SIMULATION_GRADE_SEND_INTERVAL_SECONDS), 6.0)
 
     assert len(alerts) == 2
 
@@ -1041,11 +1074,11 @@ def test_bridge_keeps_trying_after_a_grade_the_trainer_rejects_as_out_of_range()
     bridge = WorkoutEngineFTMSBridge(
         control, mode=ControlMode.SIMULATION, alert_callback=alerts.append
     )
-    _, snapshot = _riding_snapshot()
+    engine, snapshot = _riding_snapshot()
 
     bridge.apply_simulation_grade(snapshot, 24.0)
     control.simulation_error = None
-    bridge.apply_simulation_grade(snapshot, 10.0)
+    bridge.apply_simulation_grade(engine.tick(SIMULATION_GRADE_SEND_INTERVAL_SECONDS), 10.0)
 
     assert alerts == ["Error communicating with trainer"]
     assert control.simulation_grades == [10.0]
@@ -1078,11 +1111,12 @@ def test_bridge_uses_the_default_rolling_resistance_when_none_is_given():
 def test_bridge_resends_an_unchanged_grade_when_the_surface_changes():
     control = _StubControl()
     bridge = WorkoutEngineFTMSBridge(control, mode=ControlMode.SIMULATION)
-    _, snapshot = _riding_snapshot()
+    engine, snapshot = _riding_snapshot()
+    later = engine.tick(SIMULATION_GRADE_SEND_INTERVAL_SECONDS)
 
     bridge.apply_simulation_grade(snapshot, 4.5, rolling_resistance=0.004)
-    bridge.apply_simulation_grade(snapshot, 4.5, rolling_resistance=0.004)
-    bridge.apply_simulation_grade(snapshot, 4.5, rolling_resistance=0.012)
+    bridge.apply_simulation_grade(later, 4.5, rolling_resistance=0.004)
+    bridge.apply_simulation_grade(later, 4.5, rolling_resistance=0.012)
 
     assert control.simulation_grades == [4.5, 4.5]
     assert control.simulation_rolling_resistances == [0.004, 0.012]
