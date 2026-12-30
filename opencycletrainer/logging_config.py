@@ -5,6 +5,10 @@ from pathlib import Path
 
 from .storage.paths import ensure_dir, get_log_file_path
 
+# stravalib logs each request's parameters at INFO, including the client secret and tokens.
+_STRAVALIB_LOGGER_NAME = "stravalib"
+_STRAVALIB_LOG_LEVEL = logging.WARNING
+
 
 def configure_logging(log_path: Path | None = None) -> Path:
     target_log_path = log_path or get_log_file_path()
@@ -12,6 +16,7 @@ def configure_logging(log_path: Path | None = None) -> Path:
 
     logger = logging.getLogger()
     logger.setLevel(logging.INFO)
+    logging.getLogger(_STRAVALIB_LOGGER_NAME).setLevel(_STRAVALIB_LOG_LEVEL)
 
     formatter = logging.Formatter(
         "%(asctime)s | %(levelname)s | %(name)s | %(message)s",
