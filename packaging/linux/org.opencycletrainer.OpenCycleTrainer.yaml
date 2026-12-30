@@ -35,6 +35,8 @@ modules:
         skip:
           - .git
           - .venv
+          - .flatpak-builder
+          - .pytest_cache
           - .tmp_runtime
           - build
           - dist

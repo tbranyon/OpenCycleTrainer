@@ -15,14 +15,18 @@ from typing import Any
 import pytest
 
 from opencycletrainer.devices.ble_backend import BleakDeviceBackend
+from opencycletrainer.devices.errors import BleOperation, describe_ble_error
 from opencycletrainer.devices.types import (
     BATTERY_LEVEL_CHARACTERISTIC_UUID,
+    CPS_SERVICE_UUID,
     FTMS_SERVICE_UUID,
     HRS_SERVICE_UUID,
 )
 from opencycletrainer.storage.paired_devices import PairedDeviceStore
 
 _WAIT_SECONDS = 3.0
+# Slowest service discovery seen from a real power meter on a link with a long connection interval.
+_SLOWEST_SEEN_DISCOVERY_SECONDS = 27.0
 
 
 @dataclass
@@ -47,6 +51,8 @@ class _FakeRadio:
         self.reachable: set[str] = set()
         self.connect_gate: threading.Event | None = None
         self.connect_delay_seconds = 0.0
+        self.service_discovery_seconds = 0.0
+        self.unanswering: set[str] = set()
         self.active_connects = 0
         self.max_active_connects = 0
         self.connect_calls: list[Any] = []
@@ -85,7 +91,12 @@ class _FakeRadio:
                         await asyncio.sleep(radio.connect_delay_seconds)
                     if self.address not in radio.reachable:
                         raise asyncio.TimeoutError()
+                    if self.address in radio.unanswering:
+                        await asyncio.Event().wait()
+                    # Like bleak: the link is up before service discovery finishes.
                     self.is_connected = True
+                    if radio.service_discovery_seconds:
+                        await asyncio.sleep(radio.service_discovery_seconds)
                 finally:
                     with radio.lock:
                         radio.active_connects -= 1
@@ -245,6 +256,56 @@ def test_state_changes_are_reported_through_devices_changed_callback(monkeypatch
     try:
         backend.connect_device("T1").result(timeout=_WAIT_SECONDS)
         assert len(notifications) >= 2  # connecting started, then connected
+    finally:
+        backend.shutdown()
+
+
+# ── Slow and unanswering devices ──────────────────────────────────────────────
+
+
+def test_device_that_links_but_is_slow_to_list_its_services_still_connects(monkeypatch, tmp_path):
+    radio = _FakeRadio()
+    radio.reachable.add("P1")
+    radio.service_discovery_seconds = 0.3
+    backend = _backend(monkeypatch, tmp_path, radio, paired=[("P1", "Power Meter", "power_meter")],
+                       link_timeout_seconds=0.05)
+    try:
+        backend.connect_device("P1").result(timeout=_WAIT_SECONDS)
+        assert _paired(backend, "P1").connected
+        assert radio.clients[-1].kwargs["timeout"] > _SLOWEST_SEEN_DISCOVERY_SECONDS
+    finally:
+        backend.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("seen_advertising", "expected_message"),
+    [(True, "didn't respond"), (False, "wasn't found")],
+)
+def test_device_that_never_links_fails_early_and_frees_the_radio(
+    monkeypatch, tmp_path, seen_advertising, expected_message
+):
+    radio = _FakeRadio()
+    radio.reachable.update({"P1", "T1"})
+    radio.unanswering.add("P1")
+    backend = _backend(
+        monkeypatch, tmp_path, radio,
+        paired=[("T1", "Trainer", "trainer")] + ([] if seen_advertising else [("P1", "Power Meter", "power_meter")]),
+        link_timeout_seconds=0.05,
+    )
+    try:
+        if seen_advertising:
+            radio.advertise("P1", "Power Meter", CPS_SERVICE_UUID)
+            backend.scan().result(timeout=_WAIT_SECONDS)
+        stuck = backend.connect_device("P1")
+        waiting = backend.connect_device("T1")
+
+        error = stuck.exception(timeout=_WAIT_SECONDS)
+        assert error is not None
+        message = describe_ble_error(error, operation=BleOperation.CONNECT, device_name="Power Meter")
+        assert expected_message in message
+        waiting.result(timeout=_WAIT_SECONDS)
+        assert _paired(backend, "T1").connected
+        assert radio.max_active_connects == 1
     finally:
         backend.shutdown()
 

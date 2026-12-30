@@ -35,7 +35,11 @@ BatteryReader = Callable[[str], Awaitable[int | None]]
 
 START_OFFSET_COMP_OPCODE = 0x0C
 
-DEFAULT_CONNECT_TIMEOUT_SECONDS = 10.0
+# A device that is off or out of range never links, so a connect without a link fails early and
+# frees the radio. Once linked, listing the services can take far longer: BlueZ may bring a
+# battery sensor back on a slow connection interval, where this has been seen to need 27 s.
+DEFAULT_LINK_TIMEOUT_SECONDS = 15.0
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 60.0
 DEFAULT_AUTOCONNECT_DISCOVERY_SECONDS = 12.0
 DEFAULT_RECONNECT_MAX_DELAY_SECONDS = 30.0
 DEFAULT_BATTERY_POLL_SECONDS = 300.0
@@ -109,6 +113,7 @@ class BleakDeviceBackend(DeviceManager):
         device_connection_changed_callback: Callable[[str, bool], None] | None = None,
         *,
         autoconnect_discovery_seconds: float = DEFAULT_AUTOCONNECT_DISCOVERY_SECONDS,
+        link_timeout_seconds: float = DEFAULT_LINK_TIMEOUT_SECONDS,
         connect_timeout_seconds: float = DEFAULT_CONNECT_TIMEOUT_SECONDS,
         reconnect_max_delay_seconds: float = DEFAULT_RECONNECT_MAX_DELAY_SECONDS,
         battery_poll_seconds: float = DEFAULT_BATTERY_POLL_SECONDS,
@@ -123,6 +128,7 @@ class BleakDeviceBackend(DeviceManager):
         self._max_reconnect_attempts = max_reconnect_attempts
         self._reconnect_max_delay_seconds = reconnect_max_delay_seconds
         self._autoconnect_discovery_seconds = autoconnect_discovery_seconds
+        self._link_timeout_seconds = link_timeout_seconds
         self._connect_timeout_seconds = connect_timeout_seconds
         self._battery_poll_seconds = battery_poll_seconds
         self._bluez_battery_reader: BatteryReader | None = (
@@ -463,7 +469,7 @@ class BleakDeviceBackend(DeviceManager):
             )
             client_ref["client"] = client
             try:
-                await client.connect()
+                await self._connect_client(client, device_id, discovered=ble_device is not None)
             except asyncio.CancelledError:
                 with contextlib.suppress(Exception):
                     await client.disconnect()
@@ -484,6 +490,24 @@ class BleakDeviceBackend(DeviceManager):
             self._reconnecting_ids.discard(device_id)
         self._start_battery_monitor(device_id, client)
         self._notify_devices_changed()
+
+    async def _connect_client(self, client: Any, device_id: str, *, discovered: bool) -> None:
+        """Connect *client*, giving up early if no link forms but allowing slow service discovery.
+
+        *discovered* says whether the device was seen advertising, which decides whether a
+        missing link is reported as not responding or as not found.
+        """
+        connecting = asyncio.ensure_future(client.connect())
+        try:
+            await asyncio.wait({connecting}, timeout=self._link_timeout_seconds)
+            # bleak reports is_connected as soon as the link is up, before service discovery ends.
+            if not connecting.done() and not client.is_connected:
+                if discovered:
+                    raise asyncio.TimeoutError(f"no link within {self._link_timeout_seconds:g} s")
+                raise RuntimeError(f"Device with address {device_id} was not found.")
+            await connecting
+        finally:
+            await self._cancel_task(connecting)
 
     def _handle_disconnect(self, device_id: str, client: Any) -> None:
         """React to bleak reporting that *client*'s link dropped (may run on any thread)."""
