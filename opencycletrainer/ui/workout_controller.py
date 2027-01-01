@@ -170,12 +170,10 @@ class WorkoutSessionController(QObject):
         self._last_bike_power_watts: int | None = None
         self._last_hr_bpm: int | None = None
         self._last_rr_intervals_ms: tuple[float, ...] | None = None
-        self._last_speed_mps: float | None = None
         self._last_pedal_balance_left_pct: float | None = None
         self._last_trainer_power_received_at: float | None = None
         self._last_bike_power_received_at: float | None = None
         self._last_hr_received_at: float | None = None
-        self._last_speed_received_at: float | None = None
 
         self._pause_state = PauseState(self._screen, self._resume_workout)
         self._chart_history = ChartHistory(
@@ -215,7 +213,7 @@ class WorkoutSessionController(QObject):
             self._ftms_energy_tracker,
             balance_source=lambda: self._last_pedal_balance_left_pct,
             dfa_source=self.latest_dfa_record,
-            speed_source=self._current_speed_mps,
+            speed_source=self._ride_speed_mps,
             distance_source=self._ride_distance_m,
             elevation_gain_source=self._course_elevation_gain_m,
         )
@@ -352,20 +350,13 @@ class WorkoutSessionController(QObject):
         self._last_ride_tick_monotonic = None
 
     def _advance_virtual_ride(self, snapshot: WorkoutEngineSnapshot, now: float) -> None:
-        """Move the rider along the road for the time since the last tick.
-
-        The bike only moves while the engine is running; paused or ramping back in, it
-        stands still.
-        """
+        """Move the rider along the road for the time since the last tick, if the engine is running."""
         ride = self._virtual_ride
         if ride is None:
             return
         last_tick = self._last_ride_tick_monotonic
         self._last_ride_tick_monotonic = now
-        if snapshot.state != EngineState.RUNNING:
-            ride.halt()
-            return
-        if last_tick is None:
+        if snapshot.state != EngineState.RUNNING or last_tick is None:
             return
         sample = self._effective_power_sample(now)
         ride.advance(now - last_tick, sample[0] if sample is not None else 0)
@@ -381,13 +372,13 @@ class WorkoutSessionController(QObject):
             and ride.speed_mps >= _COASTING_MIN_SPEED_MPS
         )
 
-    def _current_speed_mps(self) -> float | None:
-        """Speed to show and record: the virtual speed on a course, else the sensor's."""
-        if self._course_ride is not None:
-            return self._course_ride.speed_mps
-        return self._fresh_value(
-            self._last_speed_mps, self._last_speed_received_at, float(self._monotonic_clock())
-        )
+    def _ride_speed_mps(self) -> float | None:
+        """Speed modelled from power, on a flat road outside a course; None before any ride.
+
+        A speed sensor is never used: a trainer's speed reflects the gear as much as the effort.
+        """
+        ride = self._virtual_ride
+        return ride.speed_mps if ride is not None else None
 
     def _ride_readings(self) -> dict[str, float | int | None]:
         """Return the distance ridden for the recorder, with the rider's place on any course."""
@@ -616,7 +607,6 @@ class WorkoutSessionController(QObject):
         self._last_trainer_power_received_at = None
         self._last_bike_power_received_at = None
         self._last_hr_received_at = None
-        self._last_speed_received_at = None
         self._chart_history.reset()
         self._dfa_pipeline.reset()
         self._pedaling.reset()
@@ -659,7 +649,6 @@ class WorkoutSessionController(QObject):
         self._last_trainer_power_received_at = None
         self._last_bike_power_received_at = None
         self._last_hr_received_at = None
-        self._last_speed_received_at = None
         self._chart_history.reset()
         self._dfa_pipeline.reset()
         self._pedaling.reset()
@@ -846,6 +835,9 @@ class WorkoutSessionController(QObject):
             self._pause_state.on_ramp_in_to_running(now)
             self._pause_state.close_dialog()
         self._last_snapshot = snapshot
+        # Paused, ramping back in or finished, the virtual bike stands still.
+        if snapshot.state != EngineState.RUNNING and self._virtual_ride is not None:
+            self._virtual_ride.halt()
         self._screen.set_session_state(snapshot.state.value)
         self._screen.set_mode_state(self._mode_state.selected_mode)
 
@@ -928,7 +920,7 @@ class WorkoutSessionController(QObject):
                     ),
                     last_hr_bpm=self._fresh_value(self._last_hr_bpm, self._last_hr_received_at, now),
                     last_cadence_rpm=self._cadence_hist.fresh_rpm(now),
-                    last_speed_mps=self._current_speed_mps(),
+                    last_speed_mps=self._ride_speed_mps(),
                     dfa_alpha1=dfa_record.alpha1 if dfa_record is not None else None,
                     dfa_quality=dfa_record.quality.value if dfa_record is not None else None,
                     **self._ride_readings(),
@@ -1228,13 +1220,6 @@ class WorkoutSessionController(QObject):
         now = float(self._monotonic_clock())
         self._cadence_hist.record(rpm, source, now)
         self._update_pedaling(now)
-
-    def receive_speed_mps(self, mps: float | None) -> None:
-        """Feed a live speed reading (m/s) for inclusion in recorder samples."""
-        self._last_speed_mps = mps
-        if mps is None:
-            return
-        self._last_speed_received_at = float(self._monotonic_clock())
 
     def receive_pedal_balance(self, left_pct: float | None) -> None:
         """Feed a live left-pedal power balance reading (%) from a CPS power meter."""

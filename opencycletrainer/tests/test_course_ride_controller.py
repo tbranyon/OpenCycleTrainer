@@ -900,31 +900,7 @@ def test_switching_a_course_ride_to_erg_holds_the_power_target(session, tmp_path
     assert _wait_until(s.app, lambda: transport.writes[-1:] == [erg_100_watts])
 
 
-# ── Tiles outside a course ────────────────────────────────────────────────────
-
-def test_speed_tile_shows_sensor_speed_outside_a_course(session):
-    s = session(settings=AppSettings(tile_selections=["speed", "elevation_gain"]))
-    s.load(DATA_DIR / "step_only.mrc")
-    s.start()
-
-    s.controller.receive_speed_mps(10.0)
-    s.ride(1.0, 200)
-
-    assert s.screen._tile_by_key["speed"].value_label.text() == "36.0 km/h"
-    assert s.screen._tile_by_key["elevation_gain"].value_label.text() == "--"
-
-
-def test_speed_tile_is_blank_without_a_speed_reading(session):
-    s = session(settings=AppSettings(tile_selections=["speed"]))
-    s.load(DATA_DIR / "step_only.mrc")
-    s.start()
-
-    s.ride(1.0, 200)
-
-    assert s.screen._tile_by_key["speed"].value_label.text() == "--"
-
-
-# ── Estimated distance outside a course ───────────────────────────────────────
+# ── Estimated speed and distance outside a course ─────────────────────────────
 
 def _start_planned_workout(s: _Session) -> None:
     s.load(DATA_DIR / "step_only.mrc")
@@ -942,6 +918,12 @@ def _shown_distance_km(s: _Session) -> float:
     return float(number)
 
 
+def _shown_speed_kmh(s: _Session) -> float:
+    number, unit = s.screen._tile_by_key["speed"].value_label.text().split()
+    assert unit == "km/h"
+    return float(number)
+
+
 @pytest.mark.parametrize("start", [_start_planned_workout, _start_free_ride], ids=["workout", "free-ride"])
 def test_distance_is_estimated_from_power_on_rides_without_a_course(session, start):
     s = session(settings=AppSettings(tile_selections=["distance"]))
@@ -955,6 +937,32 @@ def test_distance_is_estimated_from_power_on_rides_without_a_course(session, sta
     # A minute at 200 W from a standstill: 22-30 km/h on average.
     assert 360.0 < distances[-1] < 500.0
     assert _shown_distance_km(s) == pytest.approx(distances[-1] / 1000.0, abs=0.02)
+
+
+@pytest.mark.parametrize("start", [_start_planned_workout, _start_free_ride], ids=["workout", "free-ride"])
+def test_speed_outside_a_course_agrees_with_the_estimated_distance(session, start):
+    s = session(settings=AppSettings(tile_selections=["speed", "elevation_gain"]))
+    start(s)
+
+    s.ride(60.0, 200)
+
+    earlier, later = s.recorder.samples[-2:]
+    covered_in_a_second = later.distance_m - earlier.distance_m
+    assert later.speed_mps == pytest.approx(covered_in_a_second, rel=0.02)
+    assert _shown_speed_kmh(s) == pytest.approx(covered_in_a_second * 3.6, rel=0.02)
+    assert s.screen._tile_by_key["elevation_gain"].value_label.text() == "--"
+
+
+@pytest.mark.parametrize("button_name", ["pause_button", "end_button"])
+def test_speed_outside_a_course_drops_to_zero_when_the_ride_stops(session, button_name):
+    s = session(settings=AppSettings(tile_selections=["speed"]))
+    _start_planned_workout(s)
+    s.ride(30.0, 200)
+    assert _shown_speed_kmh(s) > 0.0
+
+    getattr(s.screen, button_name).click()
+
+    assert _shown_speed_kmh(s) == 0.0
 
 
 @pytest.mark.parametrize(
@@ -1127,15 +1135,18 @@ def test_recorded_course_values_stay_metric_with_imperial_units(session, tmp_pat
     assert last.speed_mps == pytest.approx(ride.speed_mps, rel=0.1)
 
 
-def test_imperial_units_apply_to_sensor_speed_outside_a_course(session):
-    s = session(settings=AppSettings(display_units="imperial", tile_selections=["speed"]))
-    s.load(DATA_DIR / "step_only.mrc")
-    s.start()
+def test_imperial_units_apply_to_speed_and_distance_outside_a_course(session):
+    s = session(settings=AppSettings(display_units="imperial", tile_selections=["speed", "distance"]))
+    _start_planned_workout(s)
 
-    s.controller.receive_speed_mps(10.0)
-    s.ride(1.0, 200)
+    s.ride(60.0, 200)
 
-    assert s.screen._tile_by_key["speed"].value_label.text() == "22.4 mph"
+    last = s.recorder.samples[-1]
+    speed, speed_unit = s.screen._tile_by_key["speed"].value_label.text().split()
+    distance, distance_unit = s.screen._tile_by_key["distance"].value_label.text().split()
+    assert (speed_unit, distance_unit) == ("mph", "mi")
+    assert float(speed) == pytest.approx(last.speed_mps * _MPH_PER_MPS, rel=0.02)
+    assert float(distance) == pytest.approx(last.distance_m / _METERS_PER_MILE, abs=0.02)
 
 
 # ── Road surface ──────────────────────────────────────────────────────────────

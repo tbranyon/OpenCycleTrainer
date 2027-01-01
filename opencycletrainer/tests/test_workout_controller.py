@@ -291,7 +291,6 @@ def test_sensor_data_is_included_in_recorder_samples():
     controller.receive_power_watts(250, now_monotonic=0.5)
     controller.receive_hr_bpm(155)
     controller.receive_cadence_rpm(95.0)
-    controller.receive_speed_mps(10.5)
 
     # Stay within the same UTC second as the power reading (no boundary
     # crossing here); shutdown()'s flush closes the single open bin below.
@@ -308,7 +307,6 @@ def test_sensor_data_is_included_in_recorder_samples():
     assert last.trainer_power_watts == 250
     assert last.heart_rate_bpm == 155
     assert last.cadence_rpm == 95.0
-    assert last.speed_mps == 10.5
 
 
 def test_power_ingested_at_notification_time_not_tick_time():
@@ -438,50 +436,6 @@ def test_stale_hr_bpm_omitted_from_recorded_sample():
     assert len(recorded) >= 2, "Expected both the fresh and stale bins to be recorded"
     assert recorded[0].heart_rate_bpm == 165
     assert recorded[-1].heart_rate_bpm is None
-
-
-def test_stale_speed_omitted_from_recorded_sample():
-    """A held speed value must stop being recorded once older than the 3.0 s staleness window."""
-    app = _get_or_create_qapp()
-    fake_recorder = _FakeRecorder()
-    monotonic_now = 0.0
-    utc_now_val = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-    def _monotonic() -> float:
-        return monotonic_now
-
-    def _utc_now() -> datetime:
-        return utc_now_val
-
-    screen = WorkoutScreen(settings=AppSettings())
-    controller = WorkoutSessionController(
-        screen=screen,
-        settings=AppSettings(),
-        recorder=fake_recorder,
-        monotonic_clock=_monotonic,
-        utc_now=_utc_now,
-    )
-
-    test_data_dir = Path(__file__).parent / "data"
-    controller._load_workout_from_file(test_data_dir / "ramp.mrc")
-    screen.start_button.click()
-    app.processEvents()
-
-    controller.receive_speed_mps(10.5)
-    controller.receive_power_watts(100, now_monotonic=monotonic_now)  # keep-alive channel
-    controller.process_tick(monotonic_now)
-
-    monotonic_now = 4.0
-    utc_now_val += timedelta(seconds=4)
-    controller.receive_power_watts(100, now_monotonic=monotonic_now)  # keep-alive channel
-    controller.process_tick(monotonic_now)
-
-    controller.shutdown()
-
-    recorded = fake_recorder.samples
-    assert len(recorded) >= 2, "Expected both the fresh and stale bins to be recorded"
-    assert recorded[0].speed_mps == 10.5
-    assert recorded[-1].speed_mps is None
 
 
 def test_stale_cadence_omitted_from_recorded_sample():
@@ -666,7 +620,7 @@ def test_hr_at_staleness_boundary_is_still_recorded():
     assert recorded[-1].heart_rate_bpm == 165
 
 
-def test_receive_cadence_and_speed_are_available():
+def test_receive_cadence_is_available():
     app = _get_or_create_qapp()
     screen = WorkoutScreen(settings=AppSettings())
     controller = WorkoutSessionController(
@@ -677,16 +631,12 @@ def test_receive_cadence_and_speed_are_available():
     )
 
     controller.receive_cadence_rpm(90.0)
-    controller.receive_speed_mps(8.3)
 
     assert controller._cadence_hist.last_rpm() == 90.0
-    assert controller._last_speed_mps == 8.3
 
     controller.receive_cadence_rpm(None)
-    controller.receive_speed_mps(None)
 
     assert controller._cadence_hist.last_rpm() is None
-    assert controller._last_speed_mps is None
 
     controller.shutdown()
 

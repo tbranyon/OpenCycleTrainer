@@ -88,7 +88,7 @@ flowchart TD
     devices_screen --> decoders
     decoders --> sensor_sample
     sensor_sample -->|signal: sensor_sample_received| main_window
-    main_window -->|receive_power_watts / bike_power_watts / hr_bpm / rr_intervals_ms / cadence_rpm / speed_mps / pedal_balance / bike_energy_kj / trainer_energy_kj| controller
+    main_window -->|receive_power_watts / bike_power_watts / hr_bpm / rr_intervals_ms / cadence_rpm / pedal_balance / bike_energy_kj / trainer_energy_kj| controller
     controller -->|live power samples| bridge_mgr
     bridge_mgr -->|OpenTrueUp offset / ERG re-apply| controller
     controller -->|live metrics / charts / offset| workout_screen
@@ -330,7 +330,7 @@ flowchart TD
   (single-level nesting only).
 - On a course ride, `CourseRide` turns rider power into virtual speed with `bike_physics`
   and feeds the current grade to `ModeState`, which the bridge sends as an FTMS simulation
-  command. Both it and `FlatRide` (`core/flat_ride.py`), which estimates distance on rides
+  command. Both it and `FlatRide` (`core/flat_ride.py`), which estimates speed and distance on rides
   without a course, build on `VirtualRide` (`core/virtual_ride.py`). The map is drawn from cached tiles and also composed into the saved ride image.
 - DFA α1 is computed only while its tile is shown, from RR intervals of the selected HR
   device, recomputed every 5 seconds after artifact correction.

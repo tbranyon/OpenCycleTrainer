@@ -218,8 +218,6 @@ class MainWindow(QMainWindow):
                 sample.source_characteristic_uuid, CadenceSource.TRAINER
             )
             self.workout_controller.receive_cadence_rpm(sample.cadence_rpm, source)
-        if sample.speed_mps is not None:
-            self.workout_controller.receive_speed_mps(sample.speed_mps)
 
     def _on_settings_applied(self, settings: object) -> None:
         if not isinstance(settings, AppSettings):

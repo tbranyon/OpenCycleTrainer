@@ -17,7 +17,7 @@ OpenCycleTrainer is a cross-platform open-source workout player for indoor bike 
 * Simulation mode which has the trainer simulate a road grade (FTMS indoor bike simulation), adjustable via the jog hotkeys
 * Ride a GPX, TCX or FIT course: the trainer follows the course's grade while your power drives a virtual speed along its elevation profile
 * Points of interest from the course file (summits, water, food, hazards, GPX waypoints) marked on the elevation profile and map; hover one for its details and how far ahead it is
-* Estimated distance on every ride: without a course, your power drives a virtual bike on a flat road, kept slightly conservative, and the distance is shown as a tile and saved in the FIT file
+* Estimated speed and distance on every ride: without a course, your power drives a virtual bike on a flat road, kept slightly conservative, and both are shown as tiles and saved in the FIT file
 * Elevation gain tile with the climbing done and still to come on a course
 * Ride a whole course, just part of it (from/to a chosen distance), or several laps of it, with each lap recorded as a FIT lap
 * Course elevation profile with a zoomed-in view of the road ahead (configurable span) and climbs coloured by grade
