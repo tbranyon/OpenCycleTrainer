@@ -24,6 +24,7 @@ from opencycletrainer.core.energy_tracker import ExternalEnergyTracker
 from opencycletrainer.core.fit_exporter import FitExporter, FitExportSample
 from opencycletrainer.core.course_files import CourseFileError
 from opencycletrainer.core.fit_course_parser import parse_fit_course_file
+from opencycletrainer.core.flat_ride import FlatRide
 from opencycletrainer.core.gpx_parser import parse_gpx_file
 from opencycletrainer.core.tcx_parser import parse_tcx_file
 from opencycletrainer.core.interval_stats import IntervalStats
@@ -31,6 +32,7 @@ from opencycletrainer.core.pedaling_detector import PedalingDetector
 from opencycletrainer.core.power_history import PowerHistory
 from opencycletrainer.core.recorder import WorkoutRecorder, to_fit_export_sample
 from opencycletrainer.core.sensors import CadenceSource, PowerSource
+from opencycletrainer.core.virtual_ride import VirtualRide
 from opencycletrainer.core.workout_engine import EngineState, WorkoutEngine, WorkoutEngineSnapshot
 from opencycletrainer.core.workout_model import Workout, WorkoutInterval
 from opencycletrainer.core.workout_files import WORKOUT_PARSE_ERRORS, parse_workout_file, workout_file_filter
@@ -144,7 +146,9 @@ class WorkoutSessionController(QObject):
             self._settings.simulation_difficulty_percent
         )
         self._course_ride: CourseRide | None = None
-        self._last_course_tick_monotonic: float | None = None
+        # Estimates the distance of a ride without a course; None until such a ride starts.
+        self._flat_ride: FlatRide | None = None
+        self._last_ride_tick_monotonic: float | None = None
         self._mode_before_course: str | None = None
         self._interval_extra_seconds: dict[int, int] = {}
         self._last_snapshot: WorkoutEngineSnapshot | None = None
@@ -212,7 +216,7 @@ class WorkoutSessionController(QObject):
             balance_source=lambda: self._last_pedal_balance_left_pct,
             dfa_source=self.latest_dfa_record,
             speed_source=self._current_speed_mps,
-            distance_source=self._course_distance_m,
+            distance_source=self._ride_distance_m,
             elevation_gain_source=self._course_elevation_gain_m,
         )
 
@@ -286,9 +290,10 @@ class WorkoutSessionController(QObject):
             self._opentrueup_state.disable()
         self._ftms_bridge_manager.apply_settings(settings)
         self._mode_state.set_simulation_difficulty_percent(settings.simulation_difficulty_percent)
-        if self._course_ride is not None:
-            self._course_ride.set_total_mass_kg(settings.total_mass_kg)
-            self._course_ride.set_rolling_resistance(
+        ride = self._virtual_ride
+        if ride is not None:
+            ride.set_total_mass_kg(settings.total_mass_kg)
+            ride.set_rolling_resistance(
                 rolling_resistance_for_surface(settings.road_surface)
             )
         if was_enabled != now_enabled:
@@ -322,7 +327,7 @@ class WorkoutSessionController(QObject):
         if dfa_record is not None and self._recorder_integration.recorder_active:
             self._chart_history.record_dfa_alpha1(dfa_record.alpha1, now)
         snapshot = self._engine.tick(now, pedaling=self._pedaling.is_pedaling)
-        self._advance_course(snapshot, now)
+        self._advance_virtual_ride(snapshot, now)
         self._handle_snapshot(snapshot, now_monotonic=now)
         if snapshot.state == EngineState.FINISHED:
             self._timer.stop()
@@ -333,17 +338,30 @@ class WorkoutSessionController(QObject):
             return self._last_snapshot
         return snapshot
 
-    def _advance_course(self, snapshot: WorkoutEngineSnapshot, now: float) -> None:
-        """Move the rider along the course for the time since the last tick.
+    @property
+    def _virtual_ride(self) -> VirtualRide | None:
+        """The road being ridden: the course, else the flat road distance is estimated on."""
+        return self._course_ride if self._course_ride is not None else self._flat_ride
+
+    def _start_flat_ride(self) -> None:
+        """Begin estimating the distance of a ride without a course from zero."""
+        self._flat_ride = FlatRide(
+            total_mass_kg=self._settings.total_mass_kg,
+            rolling_resistance=rolling_resistance_for_surface(self._settings.road_surface),
+        )
+        self._last_ride_tick_monotonic = None
+
+    def _advance_virtual_ride(self, snapshot: WorkoutEngineSnapshot, now: float) -> None:
+        """Move the rider along the road for the time since the last tick.
 
         The bike only moves while the engine is running; paused or ramping back in, it
         stands still.
         """
-        ride = self._course_ride
+        ride = self._virtual_ride
         if ride is None:
             return
-        last_tick = self._last_course_tick_monotonic
-        self._last_course_tick_monotonic = now
+        last_tick = self._last_ride_tick_monotonic
+        self._last_ride_tick_monotonic = now
         if snapshot.state != EngineState.RUNNING:
             ride.halt()
             return
@@ -351,7 +369,8 @@ class WorkoutSessionController(QObject):
             return
         sample = self._effective_power_sample(now)
         ride.advance(now - last_tick, sample[0] if sample is not None else 0)
-        self._mode_state.set_course_grade(ride.grade_percent)
+        if ride is self._course_ride:
+            self._mode_state.set_course_grade(ride.grade_percent)
 
     def _is_coasting(self) -> bool:
         """True while a course rider is rolling down a descent without pedaling."""
@@ -370,11 +389,11 @@ class WorkoutSessionController(QObject):
             self._last_speed_mps, self._last_speed_received_at, float(self._monotonic_clock())
         )
 
-    def _course_readings(self) -> dict[str, float | int | None]:
-        """Return the rider's place on the course for the recorder; empty outside a course."""
+    def _ride_readings(self) -> dict[str, float | int | None]:
+        """Return the distance ridden for the recorder, with the rider's place on any course."""
         ride = self._course_ride
         if ride is None:
-            return {}
+            return {"distance_m": self._ride_distance_m()}
         latitude, longitude = ride.position or (None, None)
         return {
             "distance_m": ride.distance_m,
@@ -385,9 +404,10 @@ class WorkoutSessionController(QObject):
             "lap_number": ride.course.lap_number_at(ride.distance_m),
         }
 
-    def _course_distance_m(self) -> float | None:
-        """Distance ridden along the course, or None outside a course ride."""
-        return self._course_ride.distance_m if self._course_ride is not None else None
+    def _ride_distance_m(self) -> float | None:
+        """Distance ridden, estimated on a flat road outside a course; None before any ride."""
+        ride = self._virtual_ride
+        return ride.distance_m if ride is not None else None
 
     def _course_elevation_gain_m(self) -> tuple[float, float] | None:
         """Climbing done so far and still to come on the course, or None outside a course ride."""
@@ -484,6 +504,7 @@ class WorkoutSessionController(QObject):
         """Replace whatever is loaded with *workout*, ready to start."""
         self._clear_completed_recording()
         self._leave_open_ended_ride()
+        self._flat_ride = None
         self._workout = workout
         self._interval_extra_seconds = {}
         self._mode_state._manual_resistance_offset_percent = DEFAULT_MANUAL_RESISTANCE_OFFSET_PERCENT
@@ -523,12 +544,13 @@ class WorkoutSessionController(QObject):
         ends when the rider reaches the end of the course.
         """
         self._leave_open_ended_ride()
+        self._flat_ride = None
         self._course_ride = CourseRide(
             course,
             total_mass_kg=self._settings.total_mass_kg,
             rolling_resistance=rolling_resistance_for_surface(self._settings.road_surface),
         )
-        self._last_course_tick_monotonic = None
+        self._last_ride_tick_monotonic = None
         self._interval_extra_seconds = {}
         self._mode_state.set_free_ride(True, DEFAULT_FREE_RIDE_ERG_TARGET_WATTS)
         self._mode_state.reset_jog()
@@ -554,7 +576,7 @@ class WorkoutSessionController(QObject):
         was_course = self._course_ride is not None
         was_free_ride = self._mode_state.is_free_ride
         self._course_ride = None
-        self._last_course_tick_monotonic = None
+        self._last_ride_tick_monotonic = None
         if was_free_ride:
             self._mode_state.set_free_ride(False, None)
             self._screen.set_free_ride_mode(False)
@@ -609,11 +631,13 @@ class WorkoutSessionController(QObject):
         self._chart_history.start(now)
         if self._course_ride is not None:
             self._course_ride.reset()
-            self._last_course_tick_monotonic = None
+            self._last_ride_tick_monotonic = None
             self._mode_state.set_course_grade(self._course_ride.grade_percent)
             self._screen.load_course_chart(self._course_ride.course)
-        elif self._workout is not None:
-            self._screen.load_workout_chart(self._workout, int(self._settings.ftp))
+        else:
+            self._start_flat_ride()
+            if self._workout is not None:
+                self._screen.load_workout_chart(self._workout, int(self._settings.ftp))
         snapshot = self._engine.tick(now)
         self._timer.start()
         self._handle_snapshot(snapshot, now_monotonic=now)
@@ -659,6 +683,7 @@ class WorkoutSessionController(QObject):
         self._recorder_integration.start(self._workout, started_at_utc, now)
         self._engine.start()
         self._chart_history.start(now)
+        self._start_flat_ride()
         snapshot = self._engine.tick(now)
         self._timer.start()
         self._handle_snapshot(snapshot, now_monotonic=now)
@@ -906,7 +931,7 @@ class WorkoutSessionController(QObject):
                     last_speed_mps=self._current_speed_mps(),
                     dfa_alpha1=dfa_record.alpha1 if dfa_record is not None else None,
                     dfa_quality=dfa_record.quality.value if dfa_record is not None else None,
-                    **self._course_readings(),
+                    **self._ride_readings(),
                 ),
             )
 

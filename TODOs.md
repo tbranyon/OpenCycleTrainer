@@ -25,7 +25,7 @@
     - Submit by pull request to the `new-pr` branch of `flathub/flathub`; later releases are pull requests to the resulting `flathub/<app-id>` repo (automatable with `x-checker-data`).
 9. **Crash recovery.** Samples are already streamed to `*.samples.jsonl` during the ride, but nothing looks for orphaned files at startup. Offer to finalize them into a FIT file.
 10. **ERG stall protection.** There is no "spiral of death" handling: when cadence collapses under ERG, ease the target and ramp back in.
-11. **Record distance and left/right balance in the FIT file.** Balance is decoded (`core/sensors.py:46`) and then dropped; distance can be integrated from speed.
+11. **Record left/right balance in the FIT file.** Balance is decoded (`core/sensors.py:46`) and then dropped.
 12. **FTP ramp test** that proposes a new FTP. FTP is manual only today, and it drives every percentage-based workout. Needs more definition before implementing (test protocol, how the result is computed, and how it is offered to the user).
 13. **Finish or remove half-built pieces:** `core/control/hybrid_mode.py` is unused; the live Hybrid mode runs a separate copy of that logic in `ui/mode_state.py`.
 14. **Discard deletes the ride with no confirmation**, and Esc does the same through Qt's default dialog behaviour (`ui/workout_summary_dialog.py:272`, `ui/workout_controller.py:750`). Confirm first; make Esc harmless.

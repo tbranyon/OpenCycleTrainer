@@ -190,12 +190,17 @@ def test_fit_session_is_a_virtual_ride_when_it_has_positions(tmp_path):
     assert session.sub_sport == _FIT_SUB_SPORT_VIRTUAL_ACTIVITY
 
 
-def test_fit_session_stays_indoor_cycling_without_a_course(tmp_path):
+@pytest.mark.parametrize("metres_per_second", [None, 8.0], ids=["no-distance", "estimated-distance"])
+def test_fit_session_stays_indoor_cycling_without_a_course(tmp_path, metres_per_second):
     from fit_tool.profile.messages.record_message import RecordMessage
     from fit_tool.profile.messages.session_message import SessionMessage
 
     samples = [
-        FitExportSample(timestamp_utc=_START + timedelta(seconds=second), power_watts=200)
+        FitExportSample(
+            timestamp_utc=_START + timedelta(seconds=second),
+            power_watts=200,
+            distance_m=metres_per_second * second if metres_per_second is not None else None,
+        )
         for second in range(3)
     ]
 
@@ -204,9 +209,10 @@ def test_fit_session_stays_indoor_cycling_without_a_course(tmp_path):
     session = next(message for message in messages if isinstance(message, SessionMessage))
     records = [message for message in messages if isinstance(message, RecordMessage)]
     assert session.sub_sport == _FIT_SUB_SPORT_INDOOR_CYCLING
-    assert session.total_distance is None
+    assert session.total_distance == (metres_per_second * 2 if metres_per_second is not None else None)
+    assert session.total_ascent is None
     assert records[0].position_lat is None
-    assert records[0].distance is None
+    assert records[2].distance == session.total_distance
 
 
 # ── Course laps ───────────────────────────────────────────────────────────────

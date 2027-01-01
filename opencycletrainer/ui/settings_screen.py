@@ -146,7 +146,7 @@ ROAD_SURFACE_OPTIONS: tuple[tuple[str, str], ...] = (
 )
 ROAD_SURFACE_TOOLTIP = (
     "The surface being ridden, which sets rolling resistance. A rougher surface lowers "
-    "your speed on a course and is also sent to the trainer in Simulation mode"
+    "your speed on a course and the estimated distance of other rides, and is also sent to the trainer in Simulation mode"
 )
 
 THEME_OPTIONS: tuple[tuple[str, str], ...] = (

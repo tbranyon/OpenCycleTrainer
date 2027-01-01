@@ -666,7 +666,7 @@ def test_recorded_samples_of_a_single_course_are_all_lap_one(session, tmp_path):
     assert {sample.lap_number for sample in s.recorder.samples} == {1}
 
 
-def test_recorded_samples_have_no_course_fields_outside_a_course(session):
+def test_recorded_samples_have_no_course_position_outside_a_course(session):
     s = session()
     s.load(DATA_DIR / "step_only.mrc")
     s.start()
@@ -674,7 +674,8 @@ def test_recorded_samples_have_no_course_fields_outside_a_course(session):
     s.ride(5.0, 200)
 
     assert s.recorder.samples
-    assert all(sample.distance_m is None for sample in s.recorder.samples)
+    assert all(sample.altitude_m is None for sample in s.recorder.samples)
+    assert all(sample.grade_percent is None for sample in s.recorder.samples)
     assert all(sample.latitude_deg is None for sample in s.recorder.samples)
     assert all(sample.lap_number is None for sample in s.recorder.samples)
 
@@ -902,7 +903,7 @@ def test_switching_a_course_ride_to_erg_holds_the_power_target(session, tmp_path
 # ── Tiles outside a course ────────────────────────────────────────────────────
 
 def test_speed_tile_shows_sensor_speed_outside_a_course(session):
-    s = session(settings=AppSettings(tile_selections=["speed", "distance", "elevation_gain"]))
+    s = session(settings=AppSettings(tile_selections=["speed", "elevation_gain"]))
     s.load(DATA_DIR / "step_only.mrc")
     s.start()
 
@@ -910,7 +911,6 @@ def test_speed_tile_shows_sensor_speed_outside_a_course(session):
     s.ride(1.0, 200)
 
     assert s.screen._tile_by_key["speed"].value_label.text() == "36.0 km/h"
-    assert s.screen._tile_by_key["distance"].value_label.text() == "--"
     assert s.screen._tile_by_key["elevation_gain"].value_label.text() == "--"
 
 
@@ -922,6 +922,97 @@ def test_speed_tile_is_blank_without_a_speed_reading(session):
     s.ride(1.0, 200)
 
     assert s.screen._tile_by_key["speed"].value_label.text() == "--"
+
+
+# ── Estimated distance outside a course ───────────────────────────────────────
+
+def _start_planned_workout(s: _Session) -> None:
+    s.load(DATA_DIR / "step_only.mrc")
+    s.start()
+
+
+def _start_free_ride(s: _Session) -> None:
+    s.screen.free_ride_requested.emit()
+    s.app.processEvents()
+
+
+def _shown_distance_km(s: _Session) -> float:
+    number, unit = s.screen._tile_by_key["distance"].value_label.text().split()
+    assert unit == "km"
+    return float(number)
+
+
+@pytest.mark.parametrize("start", [_start_planned_workout, _start_free_ride], ids=["workout", "free-ride"])
+def test_distance_is_estimated_from_power_on_rides_without_a_course(session, start):
+    s = session(settings=AppSettings(tile_selections=["distance"]))
+    start(s)
+
+    s.ride(60.0, 200)
+
+    distances = [sample.distance_m for sample in s.recorder.samples]
+    assert None not in distances
+    assert distances == sorted(distances)
+    # A minute at 200 W from a standstill: 22-30 km/h on average.
+    assert 360.0 < distances[-1] < 500.0
+    assert _shown_distance_km(s) == pytest.approx(distances[-1] / 1000.0, abs=0.02)
+
+
+@pytest.mark.parametrize(
+    "slower", [{"road_surface": "gravel"}, {"rider_weight_kg": 120.0}, {"bike_weight_kg": 30.0}],
+    ids=lambda changed: next(iter(changed)),
+)
+def test_estimated_distance_uses_the_simulation_settings(session, slower):
+    default = session()
+    changed = session(settings=AppSettings(**slower))
+    for s in (default, changed):
+        _start_planned_workout(s)
+        s.ride(60.0, 200)
+
+    assert changed.recorder.samples[-1].distance_m < default.recorder.samples[-1].distance_m - 5.0
+
+
+def test_changing_surface_mid_ride_slows_the_estimated_distance(session, tmp_path):
+    s = session()
+    _start_planned_workout(s)
+    s.ride(60.0, 200)
+    at_change = s.recorder.samples[-1].distance_m
+    s.ride(30.0, 200)
+    on_smooth_road = s.recorder.samples[-1].distance_m - at_change
+
+    s.controller.apply_settings(AppSettings(road_surface="loose_gravel", workout_data_dir=tmp_path))
+    s.ride(30.0, 200)
+    before = s.recorder.samples[-1].distance_m
+    s.ride(30.0, 200)
+
+    assert s.recorder.samples[-1].distance_m - before < on_smooth_road - 20.0
+
+
+def test_estimated_distance_holds_still_while_paused(session):
+    s = session(settings=AppSettings(tile_selections=["distance"]))
+    _start_planned_workout(s)
+    s.ride(60.0, 200)
+    s.screen.pause_button.click()
+    at_pause = _shown_distance_km(s)
+
+    s.ride(30.0, 0)
+
+    assert s.state == EngineState.PAUSED
+    assert at_pause > 0.0
+    assert _shown_distance_km(s) == at_pause
+
+
+def test_each_ride_estimates_its_distance_from_zero(session):
+    s = session()
+    _start_planned_workout(s)
+    s.ride(60.0, 200)
+    s.screen.end_button.click()
+    s.recorder.samples.clear()
+
+    _start_planned_workout(s)
+    s.ride(5.0, 200)
+
+    assert s.recorder.samples[0].distance_m < 5.0
+    assert s.recorder.samples[-1].distance_m < 50.0
 
 
 # ── Display units ─────────────────────────────────────────────────────────────

@@ -31,7 +31,7 @@ class SensorSnapshot:
     last_speed_mps: float | None
     dfa_alpha1: float | None = None
     dfa_quality: str | None = None
-    # Course ride readings; all None outside a course ride.
+    # Distance ridden, estimated outside a course; the fields after it are None without a course.
     distance_m: float | None = None
     altitude_m: float | None = None
     grade_percent: float | None = None

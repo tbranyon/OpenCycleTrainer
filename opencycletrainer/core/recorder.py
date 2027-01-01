@@ -37,7 +37,7 @@ class RecorderSample:
     total_kj: float | None = None
     dfa_alpha1: float | None = None
     dfa_quality: str | None = None
-    # Course ride fields; all None for a ride that did not follow a course.
+    # Distance ridden, estimated outside a course; the fields after it are None without a course.
     distance_m: float | None = None
     altitude_m: float | None = None
     grade_percent: float | None = None
@@ -49,7 +49,7 @@ class RecorderSample:
 COURSE_SAMPLE_FIELDS = (
     "distance_m", "altitude_m", "grade_percent", "latitude_deg", "longitude_deg", "lap_number",
 )
-"""Names of the RecorderSample fields that describe the rider's place on a course."""
+"""Names of the RecorderSample fields that describe where the rider is: distance, then course position."""
 
 
 def to_fit_export_sample(sample: RecorderSample) -> FitExportSample:

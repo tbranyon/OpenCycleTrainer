@@ -34,7 +34,7 @@ class FitExportSample:
     cadence_rpm: float | None = None
     speed_mps: float | None = None
     dfa_alpha1: float | None = None
-    # Course ride fields; all None for a ride that did not follow a course.
+    # Distance ridden, estimated outside a course; the fields after it are None without a course.
     distance_m: float | None = None
     altitude_m: float | None = None
     grade_percent: float | None = None
